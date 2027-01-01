@@ -9,10 +9,9 @@ import {
   type FastForwardPlan,
   type RepoInspection,
 } from './core/mirrorService';
-import { ffButtonLabel, shortSha, sideLabel, statusMeta } from './core/present';
-import type { RemoteInfo } from './core/types';
-import { MirrorPanelProvider } from './panelProvider';
-import { MirrorTreeProvider, type MirrorNode } from './treeProvider';
+import { shortSha, sideLabel } from './core/present';
+import { fastForwardCount } from './core/treeModel';
+import { MirrorTreeProvider } from './treeProvider';
 
 const CONFIG_SECTION = 'gitMirrorSync';
 
@@ -107,10 +106,10 @@ class MirrorController implements vscode.Disposable {
 function resolvePathArg(arg: unknown): string | undefined {
   if (typeof arg === 'string') return arg;
   if (arg && typeof arg === 'object') {
-    const a = arg as Partial<MirrorNode> & { inspection?: RepoInspection; path?: string };
-    if (a.kind === 'repo' && a.inspection) return a.inspection.path;
+    const a = arg as { row?: { id?: string; kind?: string }; path?: string; inspection?: RepoInspection };
     if (typeof a.path === 'string') return a.path;
     if (a.inspection) return a.inspection.path;
+    if (a.row?.kind === 'repo' && typeof a.row.id === 'string') return a.row.id;
   }
   return undefined;
 }
@@ -129,36 +128,25 @@ export function activate(context: vscode.ExtensionContext): void {
   const service = new MirrorService(git);
   const controller = new MirrorController(service);
 
-  const treeProvider = new MirrorTreeProvider(
-    () => controller.getViews(),
-    () => controller.getRepos().length > 0,
-    () => controller.isRefreshing(),
-  );
-  const treeView = vscode.window.createTreeView<MirrorNode>('gitMirrorSync.repos', {
+  const treeProvider = new MirrorTreeProvider(() => controller.getViews());
+  const treeView = vscode.window.createTreeView('gitMirrorSync.repos', {
     treeDataProvider: treeProvider,
     showCollapseAll: true,
   });
 
   const updateViews = (): void => {
     treeProvider.refresh();
-    panel.render();
     const views = controller.getViews();
-    if (views.length === 0) {
-      treeView.description = undefined;
-      treeView.message = controller.getRepos().length > 0 ? '正在检查仓库状态…' : undefined;
-      return;
-    }
-    treeView.message = undefined;
-    const actionable = views.filter((v) =>
-      ['diverged', 'error', 'unknown', 'insufficient-remotes', 'left-ahead', 'right-ahead', 'branch-missing'].includes(v.status),
-    ).length;
-    const drift = views.filter((v) => v.status === 'in-sync' && v.refDiff.hasDrift).length;
-    treeView.description = actionable + drift > 0 ? `${actionable + drift} 项待处理` : '全部一致';
+    const loading = controller.isRefreshing() || (controller.getRepos().length > 0 && views.length === 0);
+    // viewsWelcome takes over when there are no repositories; message covers the loading state.
+    treeView.message = loading && views.length === 0 ? '正在检查远端…' : undefined;
+    const pending = fastForwardCount(views);
+    treeView.badge = pending > 0 ? { value: pending, tooltip: `${pending} 个仓库可快进同步` } : undefined;
   };
 
   const refresh = async (): Promise<void> => {
     await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Window, title: '镜像同步：正在检查远端…' },
+      { location: vscode.ProgressLocation.Window, title: '正在检查远端仓库…' },
       () => controller.refresh(),
     );
   };
@@ -169,7 +157,7 @@ export function activate(context: vscode.ExtensionContext): void {
       canSelectFiles: false,
       canSelectMany: false,
       title: '选择本地 Git 仓库目录',
-      openLabel: '添加此仓库',
+      openLabel: '添加仓库',
     });
     const dir = picked?.[0]?.fsPath;
     if (!dir) return;
@@ -187,7 +175,6 @@ export function activate(context: vscode.ExtensionContext): void {
     await vscode.workspace
       .getConfiguration(CONFIG_SECTION)
       .update('repositories', [...repos, repoPath], vscode.ConfigurationTarget.Global);
-    void vscode.window.showInformationMessage(`已添加仓库：${repoBaseName(repoPath)}`);
   };
 
   const removeRepository = async (arg?: unknown): Promise<void> => {
@@ -197,14 +184,14 @@ export function activate(context: vscode.ExtensionContext): void {
       if (repos.length === 0) return;
       const picked = await vscode.window.showQuickPick(
         repos.map((p) => ({ label: repoBaseName(p), description: p, path: p })),
-        { placeHolder: '选择要移除的仓库（只从列表移除，不删除文件）' },
+        { placeHolder: '选择要移除的仓库' },
       );
       target = picked?.path;
     }
     if (!target) return;
     const confirm = await vscode.window.showWarningMessage(
-      `移除仓库「${repoBaseName(target)}」？`,
-      { modal: true, detail: '只会从插件列表中移除，不会删除本地文件，也不会改动任何远端。' },
+      `从列表中移除「${repoBaseName(target)}」？`,
+      { modal: true, detail: '只从插件列表移除，不删除本地文件，不改动远端。' },
       '移除',
     );
     if (confirm !== '移除') return;
@@ -219,14 +206,15 @@ export function activate(context: vscode.ExtensionContext): void {
     if (!targetPath) {
       const syncable = controller.getViews().filter((v) => v.canFastForward);
       if (syncable.length === 0) {
-        void vscode.window.showInformationMessage('当前没有可快进的仓库');
+        void vscode.window.showInformationMessage('当前没有可快进同步的仓库');
         return;
       }
       const picked = await vscode.window.showQuickPick(
         syncable.map((v) => ({
           label: v.name,
-          description: `${statusMeta(v).label} · ${v.branch ?? ''}`,
-          detail: ffButtonLabel(v),
+          description: v.ff ? `${sideLabel(v, v.ff.from)} → ${sideLabel(v, v.ff.to)}` : undefined,
+          detail: v.ff ? `${v.ff.branch} @ ${shortSha(v.ff.sha)}${v.ff.createBranch ? '（新建分支）' : ''}` : undefined,
+          iconPath: new vscode.ThemeIcon('cloud-upload'),
           path: v.path,
         })),
         { placeHolder: '选择要快进同步的仓库' },
@@ -237,19 +225,19 @@ export function activate(context: vscode.ExtensionContext): void {
 
     const ins = controller.getInspection(targetPath);
     if (!ins || !ins.ff || !ins.canFastForward) {
-      void vscode.window.showWarningMessage('该仓库当前没有可用的快进同步动作，请先刷新');
+      void vscode.window.showWarningMessage('该仓库当前没有可用的快进同步，请先刷新');
       return;
     }
     const plan = ins.ff;
     const fromLabel = sideLabel(ins, plan.from);
     const toLabel = sideLabel(ins, plan.to);
     const confirm = await vscode.window.showWarningMessage(
-      `快进同步 ${ins.name}：${fromLabel} → ${toLabel}？`,
+      `快进同步 ${ins.name}：${fromLabel} → ${toLabel}`,
       {
         modal: true,
         detail:
-          `将把 ${toLabel}（remote: ${plan.targetRemote}）的 ${plan.branch} ${plan.createBranch ? '新建为' : '快进到'} ` +
-          `${shortSha(plan.sha)}（${fromLabel} 的提交）。\n只做 fast-forward，不会强制推送；分叉时不会提供此动作。`,
+          `把 ${toLabel}（remote: ${plan.targetRemote}）的 ${plan.branch} ` +
+          `${plan.createBranch ? '新建为' : '快进到'} ${shortSha(plan.sha)}。\n只做 fast-forward，不会强制推送。`,
       },
       '快进同步',
     );
@@ -257,7 +245,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
     try {
       await vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Notification, title: `正在快进同步 ${ins.name}：${fromLabel} → ${toLabel}…` },
+        { location: vscode.ProgressLocation.Notification, title: `正在快进同步 ${ins.name}…` },
         async () => {
           const done = await controller.sync(ins.path);
           await controller.refresh();
@@ -277,7 +265,11 @@ export function activate(context: vscode.ExtensionContext): void {
       const repos = controller.getRepos();
       if (repos.length === 0) return;
       const picked = await vscode.window.showQuickPick(
-        repos.map((p) => ({ label: repoBaseName(p), description: controller.getInspection(p)?.pair?.join(' ⇄ ') ?? '', path: p })),
+        repos.map((p) => ({
+          label: repoBaseName(p),
+          description: controller.getInspection(p)?.pair?.join(' / ') ?? '',
+          path: p,
+        })),
         { placeHolder: '选择要切换对比远端的仓库' },
       );
       targetPath = picked?.path;
@@ -290,27 +282,38 @@ export function activate(context: vscode.ExtensionContext): void {
       ins = controller.getInspection(targetPath);
     }
     if (!ins) return;
-    if (ins.remotes.length < 2) {
-      void vscode.window.showWarningMessage('该仓库至少需要两个 remote 才能选择对比组合');
+    const repo = ins;
+    if (repo.remotes.length < 2) {
+      void vscode.window.showWarningMessage('该仓库至少需要两个 remote 才能选择对比远端');
       return;
     }
 
     type Item = vscode.QuickPickItem & { name?: string; reset?: boolean };
     const overrides = { ...controller.getPairOverrides() };
-    const describe = (r: RemoteInfo): Item => ({
-      label: `${r.platformLabel} · ${r.name}`,
-      description: r.selfHosted ? '自建 / 其他平台' : r.platform,
-      detail: r.url,
-      name: r.name,
-    });
+    const hasOverride = controller.getPairOverride(targetPath) !== null;
+    const describe = (index: number): Item => {
+      const r = repo.remotes[index];
+      return {
+        label: r.name,
+        description: r.platformLabel,
+        detail: r.url,
+        iconPath: new vscode.ThemeIcon(r.platform === 'github' ? 'github' : 'cloud'),
+        name: r.name,
+      };
+    };
 
-    const leftItems: Item[] = ins.remotes.map(describe);
-    if (controller.getPairOverride(targetPath)) {
-      leftItems.unshift({ label: '↺ 恢复默认对比组合', reset: true });
+    const leftItems: Item[] = repo.remotes.map((_, i) => describe(i));
+    if (hasOverride) {
+      leftItems.unshift({
+        label: '恢复默认对比远端',
+        description: '清除手动选择',
+        iconPath: new vscode.ThemeIcon('discard'),
+        reset: true,
+      });
     }
     const leftPick = await vscode.window.showQuickPick(leftItems, {
-      title: '选择对比远端 (1/2)',
-      placeHolder: `左侧（基准）远端${ins.pair ? `，当前：${ins.pair[0]} ⇄ ${ins.pair[1]}` : ''}`,
+      title: '对比远端：选择左侧',
+      placeHolder: repo.pair ? `当前：${repo.pair[0]} / ${repo.pair[1]}` : '左侧 remote',
     });
     if (!leftPick) return;
 
@@ -321,10 +324,12 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
 
-    const rightItems: Item[] = ins.remotes.filter((r) => r.name !== leftPick.name).map(describe);
+    const rightItems: Item[] = repo.remotes
+      .map((_, i) => describe(i))
+      .filter((item) => item.name !== leftPick.name);
     const rightPick = await vscode.window.showQuickPick(rightItems, {
-      title: `选择对比远端 (2/2) · 左侧：${leftPick.name}`,
-      placeHolder: '右侧远端（与左侧对比）',
+      title: `对比远端：选择右侧（左侧为 ${leftPick.name}）`,
+      placeHolder: '右侧 remote',
     });
     if (!rightPick) return;
 
@@ -332,28 +337,10 @@ export function activate(context: vscode.ExtensionContext): void {
     await cfg.update('pairOverrides', overrides, vscode.ConfigurationTarget.Global);
   };
 
-  const panel = new MirrorPanelProvider(
-    {
-      repos: () => controller.getViews(),
-      refreshing: () => controller.isRefreshing(),
-    },
-    {
-      refresh: () => void refresh(),
-      add: () => void addRepository(),
-      remove: (p) => void removeRepository(p),
-      sync: (p) => void syncRepository(p),
-      choose: (p) => void chooseRemotes(p),
-    },
-  );
-
   context.subscriptions.push(
     controller,
     treeView,
-    panel,
     controller.onDidChange(updateViews),
-    vscode.window.registerWebviewViewProvider('gitMirrorSync.panel', panel, {
-      webviewOptions: { retainContextWhenHidden: true },
-    }),
     vscode.commands.registerCommand('gitMirrorSync.refresh', refresh),
     vscode.commands.registerCommand('gitMirrorSync.addRepository', addRepository),
     vscode.commands.registerCommand('gitMirrorSync.removeRepository', removeRepository),
@@ -361,15 +348,22 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('gitMirrorSync.chooseRemotes', chooseRemotes),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration(CONFIG_SECTION)) return;
-      if (e.affectsConfiguration(`${CONFIG_SECTION}.gitPath`) || e.affectsConfiguration(`${CONFIG_SECTION}.commandTimeoutSeconds`)) {
+      if (
+        e.affectsConfiguration(`${CONFIG_SECTION}.gitPath`) ||
+        e.affectsConfiguration(`${CONFIG_SECTION}.commandTimeoutSeconds`)
+      ) {
         runner = makeRunner();
       }
-      if (e.affectsConfiguration(`${CONFIG_SECTION}.repositories`) || e.affectsConfiguration(`${CONFIG_SECTION}.pairOverrides`)) {
+      if (
+        e.affectsConfiguration(`${CONFIG_SECTION}.repositories`) ||
+        e.affectsConfiguration(`${CONFIG_SECTION}.pairOverrides`)
+      ) {
         void controller.refresh();
       }
     }),
   );
 
+  updateViews();
   void controller.refresh();
 }
 

@@ -1,7 +1,7 @@
 {
   "name": "git-mirror-sync",
   "displayName": "Git Mirror Sync (多平台仓库镜像同步)",
-  "description": "多平台 Git 仓库镜像同步面板：按 URL host 自动识别 GitHub / GitLab / Gitee / CNB / 自建等平台，任选两个 remote 对比默认分支、tag 与分支，给出状态并支持快进同步。",
+  "description": "在侧栏对比本地 Git 仓库中任意两个 remote 的默认分支、分支与 tag，并对落后一侧做 fast-forward 同步。",
   "version": "0.0.1",
   "publisher": "h1s97x",
   "license": "MIT",
@@ -27,8 +27,7 @@
   "icon": "media/icon.png",
   "main": "./dist/extension.js",
   "activationEvents": [
-    "onView:gitMirrorSync.repos",
-    "onView:gitMirrorSync.panel"
+    "onView:gitMirrorSync.repos"
   ],
   "contributes": {
     "viewsContainers": {
@@ -44,16 +43,17 @@
       "gitMirrorSync": [
         {
           "id": "gitMirrorSync.repos",
-          "name": "仓库列表",
+          "name": "仓库",
           "type": "tree"
-        },
-        {
-          "id": "gitMirrorSync.panel",
-          "name": "镜像面板",
-          "type": "webview"
         }
       ]
     },
+    "viewsWelcome": [
+      {
+        "view": "gitMirrorSync.repos",
+        "contents": "尚未添加本地 Git 仓库。\n[添加仓库](command:gitMirrorSync.addRepository)"
+      }
+    ],
     "commands": [
       {
         "command": "gitMirrorSync.refresh",
@@ -111,9 +111,19 @@
           "group": "inline@2"
         },
         {
+          "command": "gitMirrorSync.syncRepository",
+          "when": "view == gitMirrorSync.repos && viewItem == repo-syncable",
+          "group": "1_sync@1"
+        },
+        {
+          "command": "gitMirrorSync.chooseRemotes",
+          "when": "view == gitMirrorSync.repos && viewItem =~ /^repo/",
+          "group": "1_sync@2"
+        },
+        {
           "command": "gitMirrorSync.removeRepository",
           "when": "view == gitMirrorSync.repos && viewItem =~ /^repo/",
-          "group": "inline@3"
+          "group": "9_remove@1"
         }
       ],
       "commandPalette": [
@@ -188,6 +198,7 @@
   "devDependencies": {
     "@types/node": "^20.19.0",
     "@types/vscode": "1.85.0",
+    "@vscode/codicons": "^0.0.46-24",
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
     "typescript": "5.9.3",

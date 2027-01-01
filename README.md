@@ -25,15 +25,17 @@
 
 ## 界面预览
 
+活动栏「镜像同步」图标下只有一个原生 TreeView（视图名「仓库」），行高 22px、codicon 图标、只用 VS Code 主题色。
+
 浅色：
 
-![浅色面板](docs/screenshots/panel-light.png)
+![浅色侧栏](docs/screenshots/sidebar-light.png)
 
 深色：
 
-![深色面板](docs/screenshots/panel-dark.png)
+![深色侧栏](docs/screenshots/sidebar-dark.png)
 
-（预览由脚本化 git 输出驱动的模拟仓库渲染，与扩展内面板使用同一套 HTML。）
+（预览由脚本化 git 输出驱动的模拟仓库渲染：行数据与扩展内 TreeView 共用 `src/core/treeModel.ts`，配色取 VS Code Light / Dark Modern 主题值，图标为 `@vscode/codicons` 字体；是静态模拟而非真实 VS Code 窗口截屏。）
 
 ## 系统要求
 
@@ -68,7 +70,12 @@ npm run package:vsix # 打出 git-mirror-sync-<version>.vsix
 
 调试运行：用 VS Code 打开本目录，按 `F5`（「运行扩展」配置会先执行构建任务），在新窗口的活动栏点击「镜像同步」图标。
 
-使用：在侧栏「仓库列表」点 `+` 添加本地仓库，点击仓库刷新/切换对比远端/快进同步；下方「镜像面板」展示全部仓库的卡片。
+使用：在活动栏点「镜像同步」打开侧栏「仓库」视图，点标题栏 `+`（或空视图里的「添加仓库」）选择本地 Git 仓库。每个仓库一行显示状态摘要，点击行展开：两侧远端（remote 名 · 默认分支 · 提交）、可快进方向、引用差异（tag / 分支）与提示。
+
+- 悬停仓库行：`$(cloud-upload)` 快进同步（仅可快进时出现）、`$(git-compare)` 切换对比远端
+- 右键仓库行：快进同步 / 切换对比远端 / 移除仓库（只从列表移除，不动本地文件与远端）
+- 标题栏：刷新状态、添加仓库；视图标题旁的角标是当前可快进同步的仓库数
+- 快进同步前会弹出确认框列出源、目标 remote、分支与提交；切换对比远端用两级 QuickPick 选择左右 remote，也可恢复默认组合
 
 ## 权限与隐私
 
@@ -84,6 +91,7 @@ npm run package:vsix # 打出 git-mirror-sync-<version>.vsix
 - 私有仓库需要你本机 git 已有可用凭据；token 过期、二次验证等交互式认证本插件不处理，会显示 git 错误信息。
 - 对比时需要把两侧默认分支的对象拉到本地对象库（不更新任何本地 ref）；超大仓库首次检查可能较慢。
 - 只在 Windows 上做过实际验证，其他平台未实测。
+- 界面只有侧栏 TreeView 与原生 QuickPick / 确认框，没有自建网页面板。
 
 ## 许可证
 
